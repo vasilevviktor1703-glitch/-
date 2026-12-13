@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Tower Defense</title>
+<style>
+ body{font-family:Arial,sans-serif;background:#1b2a1f;color:#eee;margin:0;padding:10px;}
+ #wrap{max-width:920px;margin:0 auto;}
+ h1{font-size:22px;margin:4px 0 10px;color:#cfe8b0;}
+ #hud{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px;}
+ .towerBtn{background:#2f4a33;border:2px solid #5a7f5e;color:#eee;padding:6px 10px;border-radius:8px;cursor:pointer;font-size:13px;line-height:1.35;}
+ .towerBtn.sel{background:#6fa25a;border-color:#cfe8b0;}
+ .towerBtn:disabled{opacity:.45;cursor:default;}
+ .stat{background:#26382a;padding:6px 10px;border-radius:8px;font-size:14px;}
+ .action{background:#4a6b3f;border:2px solid #7fae6a;color:#fff;padding:8px 14px;border-radius:8px;cursor:pointer;font-size:14px;}
+ .action:disabled{opacity:.4;cursor:default;}
+ #healBtn{background:#3f6b4a;border-color:#6abfa0;}
+ #sellBtn{background:#6b4a3f;border-color:#ae7a6a;}
+ #panel{position:relative;}
+ canvas{display:block;background:#2e4a30;border-radius:10px;cursor:crosshair;}
+ #endScreen{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;background:rgba(10,15,10,.88);border-radius:10px;text-align:center;z-index:5;}
+ #endScreen h2{font-size:28px;color:#ffe082;margin:0 20px 18px;}
+ #endScreen p{color:#cfe8b0;margin:0 20px 18px;}
+ #info{margin-top:8px;font-size:13px;color:#a8c39a;}
+</style>
+</head>
+<body>
+<div id="wrap">
+ <h1>Tower Defense — Защита деревни</h1>
+ <div id="hud">
+  <button class="towerBtn" data-t="arrow">Стрела · 60 💰<br><small>быстрая, 1 цель</small></button>
+  <button class="towerBtn" data-t="cannon">Пушка · 110 💰<br><small>урон по области</small></button>
+  <button class="towerBtn" data-t="ice">Лёд · 80 💰<br><small>замедляет всех</small></button>
+  <button class="towerBtn" data-t="sniper">Снайпер · 200 💰<br><small>дальний, урон 5</small></button>
+  <button class="towerBtn" data-t="lightning">Молния · 170 💰<br><small>бьёт всех вокруг цели</small></button>
+  <span class="stat" id="moneyStat">💰 500</span>
+  <span class="stat" id="livesStat">❤️ 50</span>
+  <span class="stat" id="waveStat">Волна: 0 / 20</span>
+ </div>
+ <div id="panel">
+  <canvas id="cv" width="900" height="560"></canvas>
+  <div id="endScreen">
+   <h2 id="endTitle"></h2>
+   <p id="endText"></p>
+   <button class="action" id="restartBtn">Играть заново</button>
+  </div>
+ </div>
+ <div style="margin-top:8px;display:flex;gap:8px;flex-wrap:wrap;">
+  <button class="action" id="nextWave">Следующая волна</button>
+  <button class="action" id="healBtn">Лечение (100 💰)</button>
+  <button class="action" id="sellBtn">Продать выбранную</button>
+ </div>
+ <div id="info">Клик по карте — поставить башню</div>
+</div>
+<script>
+const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+const PATH=[{x:-30,y:110},{x:760,y:110},{x:760,y:280},{x:140,y:280},{x:140,y:460},{x:930,y:460}];
+const SEG=[];let totalLen=0;
+for(let i=0;i<PATH.length-1;i++){const a=PATH[i],b=PATH[i+1];const dx=b.x-a.x,dy=b.y-a.y;const len=Math.hypot(dx,dy);SEG.push({x:a.x,y:a.y,dx:dx,dy:dy,len:len,acc:totalLen});totalLen+=len;}
+function posAt(d){for(let i=SEG.length-1;i>=0;i--){const s=SEG[i];if(d>=s.acc){const t=d-s.acc;return{x:s.x+s.dx/s.len*t,y:s.y+s.dy/s.len*t};}}return{x:PATH[0].x,y:PATH[0].y};}
+function distToPath(px,py){let m=1e9;for(const s of SEG){const t=Math.max(0,Math.min(1,((px-s.x)*s.dx+(py-s.y)*s.dy)/(s.len*s.len)));const qx=s.x+s.dx*t,qy=s.y+s.dy*t;m=Math.min(m,Math.hypot(px-qx,py-qy));}return m;}
+
+const ENEMY_TYPES={
+ normal:{hp:10,speed:60,r:10,color:'#8bc34a',reward:6},
+ fast:{hp:6,speed:115,r:8,color:'#ff9800',reward:5},
+ tank:{hp:32,speed:35,r:13,color:'#607d8b',reward:12}
+};
+const BOSS_TYPES={
+ 1:{speed:32,r:18,color:'#9c27b0',label:'БОСС'},
+ 2:{speed:95,r:16,color:'#e91e63',label:'БОСС II'},
+ 3:{speed:30,r:20,color:'#3f51b5',label:'БОСС III'},
+ 4:{speed:28,r:20,color:'#009688',label:'БОСС IV'}
+};
+const TOWERS={
+ arrow:{name:'Стрела',cost:60,range:140,dmg:2.5,rate:0.8,kind:'bullet',pspeed:420,color:'#8d6e63'},
+ cannon:{name:'Пушка',cost:110,range:125,dmg:4,rate:1.5,kind:'cannon',splash:55,pspeed:260,color:'#795548'},
+ ice:{name:'Лёд',cost:80,range:120,dmg:0,rate:0,kind:'aura',color:'#4fc3f7'},
+ sniper:{name:'Снайпер',cost:200,range:280,dmg:5,rate:2.6,kind:'bullet',pspeed:1000,color:'#37474f'},
+ lightning:{name:'Молния',cost:170,range:150,dmg:4.5,rate:1.1,kind:'zap',aoe:75,color:'#ffd54f'}
+};
+
+let money=500,lives=50,wave=0,waveActive=false,spawnLeft=0,spawnTimer=0,bossPending=false,bossSpawned=false,gameOver=false,victory=false,buildType=null,selectedTower=null;
+let enemies=[],towers=[],bullets=[],bolts=[];
+const bossHpBase=70;
+
+function waveMult(w){return 1+0.18*(w-1);}
+function makeEnemy(type,w){const t=ENEMY_TYPES[type];return{type:type,hp:t.hp*waveMult(w),maxHp:t.hp*waveMult(w),speed:t.speed,dist:-Math.random()*20,r:t.r,color:t.color,reward:t.reward+1+Math.floor(w/2),slowTimer:0,boss:false,x:0,y:0};}
+function makeBoss(w){const n=Math.round(w/5);const b=BOSS_TYPES[n];return{type:'boss',bossNum:n,hp:bossHpBase*waveMult(w),maxHp:bossHpBase*waveMult(w),speed:b.speed,r:b.r,color:b.color,label:b.label,reward:40,slowTimer:0,boss:true,slowImmune:(n===4),lightningImmune:(n===4),summoner:(n===3),summonTimer:3,dist:0,x:0,y:0};}
+
+function damage(e,d,kind){if(e.dead)return;if(kind==='zap'&&e.lightningImmune)return;e.hp-=d;if(e.hp<=0){e.dead=true;money+=e.reward;}}
+
+const endScreen=document.getElementById('endScreen');
+function endGame(win){
+ document.getElementById('endTitle').textContent=win?'Ты защитил свою деревню от гоблинов!':'Игра окончена';
+ document.getElementById('endText').textContent=win?'Все 20 волн отбиты. Деревня спасена!':'Гоблины прорвались в деревню на волне '+wave+'.';
+ endScreen.style.display='flex';
+}
+document.getElementById('restartBtn').onclick=()=>{
+ money=500;lives=50;wave=0;waveActive=false;spawnLeft=0;spawnTimer=0;bossPending=false;bossSpawned=false;gameOver=false;victory=false;buildType=null;selectedTower=null;
+ enemies=[];towers=[];bullets=[];bolts=[];
+ endScreen.style.display='none';updateHUD();
+};
+
+function update(dt){
+ if(gameOver||victory)return;
+ for(const t of towers){
+  if(t.type!=='ice')continue;
+  for(const e of enemies){
+   if(e.slowImmune)continue;
+   if(Math.hypot(e.x-t.x,e.y-t.y)<=t.range)e.slowTimer=0.5;
+  }
+ }
+ for(const e of enemies){
+  if(e.slowTimer>0)e.slowTimer-=dt;
+  const sp=e.speed*(e.slowTimer>0?0.55:1);
+  e.dist+=sp*dt;
+  const p=posAt(Math.max(0,e.dist));e.x=p.x;e.y=p.y;
+  if(e.summoner){
+   e.summonTimer-=dt;
+   if(e.summonTimer<=0){
+    e.summonTimer=3;
+    for(const tt of ['normal','fast','tank']){
+     const m=makeEnemy(tt,wave);m.dist=e.dist-6;
+     const q=posAt(m.dist);m.x=q.x;m.y=q.y;
+     enemies.push(m);
+    }
+   }
+  }
+  if(e.dist>=totalLen){
+   e.dead=true;lives-=e.boss?5:1;
+   if(lives<=0){lives=0;gameOver=true;endGame(false);}
+  }
+ }
+ enemies=enemies.filter(e=>!e.dead);
+ for(const t of towers){
+  if(t.type==='ice')continue;
+  t.cd-=dt;
+  if(t.cd>0)continue;
+  const def=TOWERS[t.type];
+  let target=null,best=-1;
+  for(const e of enemies){
+   const d=Math.hypot(e.x-t.x,e.y-t.y);
+   if(d<=t.range&&e.dist>best){best=e.dist;target=e;}
+  }
+  if(!target)continue;
+  t.cd=def.rate;
+  if(def.kind==='bullet'||def.kind==='cannon'){
+   bullets.push({x:t.x,y:t.y,target:target,type:t.type,sp:def.pspeed,dmg:def.dmg,splash:def.splash||0});
+   t.angle=Math.atan2(target.y-t.y,target.x-t.x);
+  }else if(def.kind==='zap'){
+   let zapT=target;
+   if(zapT.lightningImmune){
+    let alt=null,bb=-1;
+    for(const e of enemies){
+     const d=Math.hypot(e.x-t.x,e.y-t.y);
+     if(d<=t.range&&!e.lightningImmune&&e.dist>bb){bb=e.dist;alt=e;}
+    }
+    if(alt)zapT=alt;
+   }
+   bolts.push({x1:t.x,y1:t.y,x2:zapT.x,y2:zapT.y,life:0.18});
+   for(const e of enemies){
+    if(Math.hypot(e.x-zapT.x,e.y-zapT.y)<=def.aoe)damage(e,def.dmg,'zap');
+   }
+  }
+ }
+ for(const b of bullets){
+  const tg=b.target;
+  if(!tg||tg.dead){b.dead=true;continue;}
+  const dx=tg.x-b.x,dy=tg.y-b.y,dd=Math.hypot(dx,dy);
+  if(dd<b.sp*dt+tg.r*0.5){
+   b.dead=true;
+   damage(tg,b.dmg,'bullet');
+   if(b.splash){
+    for(const e of enemies){
+     if(e!==tg&&Math.hypot(e.x-tg.x,e.y-tg.y)<=b.splash)damage(e,b.dmg*0.5,'bullet');
+    }
+   }
+  }else{b.x+=dx/dd*b.sp*dt;b.y+=dy/dd*b.sp*dt;}
+ }
+ bullets=bullets.filter(b=>!b.dead);
+ for(const bo of bolts)bo.life-=dt;
+ bolts=bolts.filter(bo=>bo.life>0);
+ if(waveActive){
+  if(spawnLeft>0){
+   spawnTimer-=dt;
+   if(spawnTimer<=0){
+    const r=Math.random();
+    const type=r<0.55?'normal':(r<0.85?'fast':'tank');
+    enemies.push(makeEnemy(type,wave));
+    spawnLeft--;spawnTimer=1.15;
+   }
+  }else if(bossPending&&!bossSpawned){
+   enemies.push(makeBoss(wave));bossSpawned=true;
+  }else if(enemies.length===0){
+   waveActive=false;
+   if(wave>=20){victory=true;endGame(true);}
+  }
+ }
+ updateHUD();
+}
+
+const bannerEl=null;
+function updateHUD(){
+ document.getElementById('moneyStat').textContent='💰 '+money;
+ document.getElementById('livesStat').textContent='❤️ '+lives;
+ document.getElementById('waveStat').textContent='Волна: '+wave+' / 20';
+ document.getElementById('nextWave').disabled=waveActive||gameOver||victory||wave>=20;
+ document.getElementById('healBtn').disabled=gameOver||victory||money<100||lives>=50;
+ document.querySelectorAll('.towerBtn').forEach(b=>{b.disabled=gameOver||victory||money<TOWERS[b.dataset.t].cost;});
+}
+
+document.getElementById('nextWave').onclick=()=>{
+ if(waveActive||gameOver||victory||wave>=20)return;
+ wave++;waveActive=true;
+ spawnLeft=4+wave*2;spawnTimer=0.6;
+ bossPending=(wave%5===0);bossSpawned=false;
+ if(bossPending)showBanner('Волна '+wave+' — БОСС!',2.2);
+ updateHUD();
+};
+document.getElementById('healBtn').onclick=()=>{
+ if(money>=100&&lives<50){money-=100;lives=50;updateHUD();}
+};
+document.getElementById('sellBtn').onclick=()=>{
+ if(selectedTower){
+  money+=Math.floor(TOWERS[selectedTower.type].cost/2);
+  towers=towers.filter(t=>t!==selectedTower);
+  selectedTower=null;updateHUD();
+ }
+};
+document.querySelectorAll('.towerBtn').forEach(b=>{
+ b.onclick=()=>{
+  buildType=b.dataset.t;selectedTower=null;
+  document.querySelectorAll('.towerBtn').forEach(x=>x.classList.toggle('sel',x===b));
+  document.getElementById('info').textContent='Выбрано: '+TOWERS[buildType].name+' — кликните по карте, чтобы поставить';
+ };
+});
+cv.addEventListener('click',ev=>{
+ const rect=cv.getBoundingClientRect();
+ const x=(ev.clientX-rect.left)*(cv.width/rect.width),y=(ev.clientY-rect.top)*(cv.height/rect.height);
+ if(buildType){
+  const def=TOWERS[buildType];
+  if(money<def.cost)return;
+  if(distToPath(x,y)<26){document.getElementById('info').textContent='Слишком близко к дороге!';return;}
+  towers.push({type:buildType,x:x,y:y,cd:0,range:def.range,angle:0});
+  money-=def.cost;updateHUD();return;
+ }
+ let found=null;
+ for(const t of towers){if(Math.hypot(t.x-x,t.y-y)<20)found=t;}
+ selectedTower=found;
+});
+
+function render(){
+ ctx.clearRect(0,0,cv.width,cv.height);
+ ctx.fillStyle='#2e4a30';ctx.fillRect(0,0,cv.width,cv.height);
+ ctx.strokeStyle='#5d4a36';ctx.lineWidth=34;ctx.lineJoin='round';
+ ctx.beginPath();ctx.moveTo(PATH[0].x,PATH[0].y);
+ for(let i=1;i<PATH.length;i++)ctx.lineTo(PATH[i].x,PATH[i].y);
+ ctx.stroke();
+ ctx.strokeStyle='#8a6f4d';ctx.lineWidth=26;ctx.stroke();
+ for(const t of towers){
+  if(t.type==='ice'){
+   ctx.fillStyle='rgba(79,195,247,0.09)';
+   ctx.beginPath();ctx.arc(t.x,t.y,t.range,0,Math.PI*2);ctx.fill();
+  }
+  if(t===selectedTower||buildType===t.type){
+   ctx.strokeStyle='rgba(255,255,255,0.35)';ctx.lineWidth=1.5;
+   ctx.beginPath();ctx.arc(t.x,t.y,t.range,0,Math.PI*2);ctx.stroke();
+  }
+  ctx.fillStyle=TOWERS[t.type].color;
+  ctx.beginPath();ctx.arc(t.x,t.y,13,0,Math.PI*2);ctx.fill();
+  ctx.strokeStyle='#151a15';ctx.lineWidth=2;ctx.stroke();
+  ctx.save();ctx.translate(t.x,t.y);ctx.rotate(t.angle||0);
+  ctx.fillStyle='#222';ctx.fillRect(0,-3,18,6);ctx.restore();
+ }
+ for(const e of enemies){
+  if(e.slowTimer>0){
+   ctx.strokeStyle='rgba(79,195,247,0.9)';ctx.lineWidth=2.5;
+   ctx.beginPath();ctx.arc(e.x,e.y,e.r+4,0,Math.PI*2);ctx.stroke();
+  }
+  ctx.fillStyle=e.color;
+  ctx.beginPath();ctx.arc(e.x,e.y,e.r,0,Math.PI*2);ctx.fill();
+  ctx.strokeStyle='#111';ctx.lineWidth=1.5;ctx.stroke();
+  const w=e.r*2;
+  ctx.fillStyle='#333';ctx.fillRect(e.x-e.r,e.y-e.r-8,w,4);
+  ctx.fillStyle='#e53935';ctx.fillRect(e.x-e.r,e.y-e.r-8,Math.max(0,e.hp/e.maxHp)*w,4);
+  if(e.boss){
+   ctx.fillStyle='#fff';ctx.font='bold 11px Arial';ctx.textAlign='center';
+   ctx.fillText(e.label,e.x,e.y-e.r-14);
+  }
+ }
+ for(const b of bullets){
+  ctx.fillStyle=b.type==='sniper'?'#fff':'#3e2723';
+  ctx.beginPath();ctx.arc(b.x,b.y,b.type==='sniper'?3:4,0,Math.PI*2);ctx.fill();
+ }
+ for(const bo of bolts){
+  ctx.strokeStyle='rgba(255,213,79,'+Math.max(0,bo.life/0.18)+')';
+  ctx.lineWidth=3;
+  ctx.beginPath();ctx.moveTo(bo.x1,bo.y1);ctx.lineTo(bo.x2,bo.y2);ctx.stroke();
+ }
+}
+
+const banner=document.createElement('div');
+banner.style.cssText='position:absolute;top:40%;left:50%;transform:translate(-50%,-50%);background:rgba(0,0,0,.78);padding:14px 26px;border-radius:12px;font-size:22px;display:none;text-align:center;z-index:3;white-space:nowrap;';
+document.getElementById('panel').appendChild(banner);
+let bannerUntil=0;
+function showBanner(text,secs){banner.textContent=text;banner.style.display='block';bannerUntil=performance.now()+secs*1000;}
+
+let last=performance.now();
+function loop(now){
+ const dt=Math.min(0.05,(now-last)/1000);last=now;
+ update(dt);
+ render();
+ if(bannerUntil&&now>bannerUntil){banner.style.display='none';bannerUntil=0;}
+ requestAnimationFrame(loop);
+}
+updateHUD();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
